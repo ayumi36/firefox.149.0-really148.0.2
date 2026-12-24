@@ -1,0 +1,61 @@
+name: Build ICU 78 for Firefox 148
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-libicu78.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-libicu78:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          docker system prune -af || true
+
+      - name: Checkout pinned Termux commit
+        run: |
+          git clone https://github.com/termux/termux-packages.git
+          cd termux-packages
+          git checkout 3f062b301643941a3e1b30ee007bb3c0b67bac37
+
+      - name: Build libicu for aarch64
+        working-directory: termux-packages
+        env:
+          TERMUX_BUILDER_IMAGE_NAME: termux-icu78-builder:3f062b3
+          CONTAINER_NAME: termux-icu78-builder
+        run: |
+          docker build --tag "$TERMUX_BUILDER_IMAGE_NAME" scripts
+          docker buildx prune -af || true
+          ./scripts/run-docker.sh ./build-package.sh -I -f -a aarch64 libicu
+
+      - name: Pack only the versioned libraries
+        run: |
+          DEB="$(find termux-packages/output -maxdepth 1 -name 'libicu_78*_aarch64.deb' -print -quit)"
+          test -n "$DEB"
+          mkdir -p root artifact
+          dpkg-deb -x "$DEB" root
+          cd root/data/data/com.termux/files/usr/lib
+          test -e libicuuc.so.78
+          test -e libicui18n.so.78
+          test -e libicudata.so.78
+          tar -czf "$GITHUB_WORKSPACE/artifact/icu78-libs.tar.gz" libicu*.so.78*
+          cd "$GITHUB_WORKSPACE/artifact"
+          tar -tzvf icu78-libs.tar.gz
+          sha256sum icu78-libs.tar.gz | tee SHA256SUMS.txt
+
+      - name: Upload ICU 78 libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: icu78-libs-aarch64
+          path: artifact/*
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
